@@ -237,7 +237,9 @@ def main():
     types = {r["type"]: r["count"] for r in ev.groupBy("type").count().collect()}
 
     b, pr, pa = obs_raw.get, obs_pre.get, obs_parse.get
-    hours_read = sorted({m.group(1) for m in (re.search(HOUR_RE, f) for f in files) if m})
+    # sort by (date, hour as a number): as text, "2018-09-30-9" sorts after "...-23"
+    hours_read = sorted({m.group(1) for m in (re.search(HOUR_RE, f) for f in files) if m},
+                        key=lambda h: (h[:10], int(h[11:])))
     report = {
         "run_id": args.run_id,
         "prefilter": not args.no_prefilter,

@@ -11,8 +11,9 @@
 #   5 x e2-standard-4 nodes = 20 vCPU / 80 GB, pd-standard 100 GB boot disks
 #   ~ $0.70/hour while it exists
 #   namespace "drr", service account "spark" that may create pods there
-# Nodes reach GCS and Artifact Registry with the node service account
-# (scopes below): no keys anywhere.
+# Nodes reach GCS and Artifact Registry as the Compute Engine default
+# service account: no keys anywhere. The scopes below allow those calls,
+# but the account also needs IAM roles, which infra/01b grants. Run it first.
 # =====================================================================
 set -euo pipefail
 source "$(dirname "$0")/env.sh"

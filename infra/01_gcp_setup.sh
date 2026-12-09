@@ -15,6 +15,10 @@
 #   a $50 budget that emails you at 25/50/90/100% of GROSS spend.
 #   (Without --credit-types-treatment=exclude-all-credits, trial credits
 #   net the cost to $0 and the alert never fires.)
+#   IAM roles for the Compute Engine default service account, which
+#   Cloud Build and the GKE nodes run as (infra/01b, explained there).
+# Not safe to rerun as a whole (the bucket and budget already exist);
+# rerun infra/01b on its own if needed.
 # A budget alerts you; it does not stop spending. Tear down GKE right
 # after each run.
 # =====================================================================
@@ -44,6 +48,9 @@ gcloud billing budgets create \
   --threshold-rule=percent=0.50 \
   --threshold-rule=percent=0.90 \
   --threshold-rule=percent=1.00
+
+# Roles for the service account Cloud Build and the GKE nodes run as.
+bash "$(dirname "$0")/01b_service_accounts.sh"
 
 echo
 echo "Done. CPU quota available for GKE (enabling Compute is free):"

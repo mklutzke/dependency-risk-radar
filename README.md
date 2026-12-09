@@ -32,7 +32,7 @@ See `docs/Week8_Checkin_Dependency_Risk_Radar.pptx` for the diagram, layers and 
 | `pipeline/01_land_gharchive.py` | Bronze: hourly GH Archive files → GCS as-is + manifest (bytes, sha256, lines) |
 | `pipeline/02_silver_events.py` | Spark: Bronze → Silver events for target repos (regex prefilter, explicit schema, dedupe, layer checks) |
 | `tests/` | Synthetic GH Archive hours + end-to-end local test of 01 and 02 |
-| `infra/` | `00` quota check · `01` bucket + budget alert · `02` Spark image (Cloud Build) · `03` GKE cluster · `04` landing Job · `05` Spark job · `99` teardown |
+| `infra/` | `00` quota check · `01` bucket + budget alert · `01b` service account roles · `02` Spark image (Cloud Build) · `03` GKE cluster · `04` landing Job · `05` Spark job · `99` teardown |
 | `infra/spark-image/` | Dockerfile: Spark 3.5.3 + GCS connector + pipeline code |
 | `docs/` | Slides and chart images |
 | `data/` | Local outputs, **git-ignored** (see Data sources) |
@@ -65,7 +65,8 @@ Cloud (Cloud Shell recommended; it has gcloud, kubectl and python3):
 
 ```bash
 export PROJECT_ID=... BUCKET=... BILLING_ACCOUNT=...
-bash infra/01_gcp_setup.sh                 # once: bucket + $50 budget alert (gross cost)
+bash infra/01_gcp_setup.sh                 # once: bucket + $50 budget alert (gross cost) + 01b
+bash infra/01b_service_accounts.sh         # IAM roles for builds and nodes (01 runs this; safe to rerun)
 bash infra/00_quota_check.sh               # CPU / disk quota that sizes the cluster
 gcloud storage cp data/target_repos.csv gs://$BUCKET/ref/
 bash infra/02_build_image.sh               # Spark image -> Artifact Registry (rerun after code changes)
@@ -77,6 +78,19 @@ bash infra/05_spark_job.sh silver-201809 -- \
   --targets "gs://$BUCKET/ref/target_repos.csv" --out "gs://$BUCKET/silver"
 bash infra/99_teardown.sh                  # delete the cluster, list anything still billing
 ```
+
+**Service accounts.** Cloud Build (`02`) and the GKE nodes (`03`–`05`) both run as the project's Compute Engine default service account, `PROJECT_NUMBER-compute@developer.gserviceaccount.com`. Since mid-2024, new projects give that account no roles, so `01b` grants only what the pipeline needs:
+
+| Role | Scope | Why |
+|---|---|---|
+| `roles/cloudbuild.builds.builder` | project | Cloud Build reads the uploaded source, writes logs, pushes the image |
+| `roles/artifactregistry.reader` | project | nodes pull the Spark image |
+| `roles/logging.logWriter`, `roles/monitoring.metricWriter` | project | node logs and metrics |
+| `roles/storage.objectAdmin` | `gs://$BUCKET` only | landing Job and Spark read and write Bronze, Silver and Gold |
+
+Without them, `02` fails with `...-compute@developer.gserviceaccount.com does not have storage.objects.get access`. Node OAuth scopes (`--scopes` in `03`) allow these calls but don't grant them. The account also needs the IAM roles. No key files are created; pods get credentials from the node's metadata server.
+
+If `02` first fails with `PERMISSION_DENIED: Caller does not have required permission to use project`, the Cloud Build API was probably enabled moments ago. Wait a few minutes and rerun.
 
 ## Data sources
 
