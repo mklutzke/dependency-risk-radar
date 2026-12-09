@@ -4,3 +4,6 @@ matplotlib
 duckdb
 google-cloud-bigquery
 db-dtypes
+# pipeline
+pyspark==3.5.3          # needs Java 11 or 17; same Spark version as the GKE image
+google-cloud-storage    # only for writing Bronze to gs:// (pipeline/01)

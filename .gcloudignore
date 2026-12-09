@@ -1,0 +1,8 @@
+# Cloud Build uploads only what the Spark image needs (never data/, .env or docs).
+/*
+!/pipeline/
+!/infra/
+/infra/*
+!/infra/spark-image/
+**/__pycache__/
+**/*.pyc

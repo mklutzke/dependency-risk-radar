@@ -27,6 +27,13 @@ See `docs/Week8_Checkin_Dependency_Risk_Radar.pptx` for the diagram, layers and 
 | `sql/bigquery/03_package_repo_join.sql` | npm vs deps.dev repo agreement, repo activity in GH Archive, advisories |
 | `sql/duckdb/01_gha_hour_profile.sql` | Profile raw GH Archive hours straight from data.gharchive.org |
 | `sql/duckdb/02_npm_packages_profile.sql` | Recomputes the npm numbers in SQL (must match the Python output) |
+| `pipeline/00_npm_history.py` | npm full version history → `npm_releases.csv` (publisher per release), `target_repos.csv` |
+| `pipeline/00b_resolve_repo_ids.py` | GitHub GraphQL: stable `repo_id`, current name, archived, last push (needs `GITHUB_TOKEN` in env) |
+| `pipeline/01_land_gharchive.py` | Bronze: hourly GH Archive files → GCS as-is + manifest (bytes, sha256, lines) |
+| `pipeline/02_silver_events.py` | Spark: Bronze → Silver events for target repos (regex prefilter, explicit schema, dedupe, layer checks) |
+| `tests/` | Synthetic GH Archive hours + end-to-end local test of 01 and 02 |
+| `infra/` | `00` quota check · `01` bucket + budget alert · `02` Spark image (Cloud Build) · `03` GKE cluster · `04` landing Job · `05` Spark job · `99` teardown |
+| `infra/spark-image/` | Dockerfile: Spark 3.5.3 + GCS connector + pipeline code |
 | `docs/` | Slides and chart images |
 | `data/` | Local outputs, **git-ignored** (see Data sources) |
 
@@ -42,6 +49,34 @@ python eda/02_charts.py
 ```
 
 BigQuery runs in the free **sandbox** (no billing account). Always check the bytes estimate before running; select only needed columns, and query `payload` only on single-day tables.
+
+## How to run the pipeline (in progress)
+
+Local (no cloud):
+
+```bash
+pip install -r requirements.txt
+python tests/test_pipeline_local.py                        # end-to-end test on synthetic hours
+python pipeline/00_npm_history.py --budget 500             # rerun until it prints the summary
+GITHUB_TOKEN=... python pipeline/00b_resolve_repo_ids.py   # token from your env, never committed
+```
+
+Cloud (Cloud Shell recommended; it has gcloud, kubectl and python3):
+
+```bash
+export PROJECT_ID=... BUCKET=... BILLING_ACCOUNT=...
+bash infra/01_gcp_setup.sh                 # once: bucket + $50 budget alert (gross cost)
+bash infra/00_quota_check.sh               # CPU / disk quota that sizes the cluster
+gcloud storage cp data/target_repos.csv gs://$BUCKET/ref/
+bash infra/02_build_image.sh               # Spark image -> Artifact Registry (rerun after code changes)
+bash infra/03_gke_up.sh                    # 5 x e2-standard-4; BILLS until torn down
+bash infra/04_land_job.sh 2018-09-01 2018-09-30           # Bronze, straight into GCS
+bash infra/05_spark_job.sh silver-201809 -- \
+  --bronze "gs://$BUCKET/bronze/gharchive/2018/09/*.json.gz" \
+  --manifest "gs://$BUCKET/bronze/gharchive/_manifest" \
+  --targets "gs://$BUCKET/ref/target_repos.csv" --out "gs://$BUCKET/silver"
+bash infra/99_teardown.sh                  # delete the cluster, list anything still billing
+```
 
 ## Data sources
 
