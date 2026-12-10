@@ -98,6 +98,29 @@ def main():
     assert txt.count() == exp["issue_text_rows"], txt.count()
     assert max(len(x.body) for x in txt.collect()) <= 8000
     assert {r.month for r in ev.select("month").distinct().collect()} == {"2018-09"}
+    n_sep = ev.count()
+
+    # ---- a later run must not overwrite an earlier run's month: the Oct 1 00h file
+    # holds one event created Sep 30 23:59:59 (spillover) and one created in October
+    import gzip
+    oct_dir = TMP / "bronze_oct/2018/10"
+    oct_dir.mkdir(parents=True)
+    def line(i, ts):
+        return json.dumps({"id": str(i), "type": "WatchEvent", "actor": {"id": 5, "login": "alice"},
+                           "repo": {"id": 1001, "name": "dominictarr/event-stream"},
+                           "payload": {"action": "started"}, "public": True, "created_at": ts},
+                          separators=(",", ":"))
+    (oct_dir / "2018-10-01-0.json.gz").write_bytes(gzip.compress(
+        (line(8100000001, "2018-09-30T23:59:59Z") + "\n" + line(8100000002, "2018-10-01T00:00:05Z") + "\n").encode()))
+    run(PY, ROOT / "pipeline/02_silver_events.py", "--bronze", f"{oct_dir}/*.json.gz",
+        "--targets", TMP / "fx/target_repos.csv", "--out", TMP / "silver_pre", "--run-id", "oct")
+    o = checks(TMP / "silver_pre/_checks/oct")
+    assert o["spill_events"] == 1 and o["months_written"] == ["2018-10", "2018-10"], o
+    ev2 = spark.read.parquet(str(TMP / "silver_pre/events"))
+    assert ev2.filter("month = '2018-09'").count() == n_sep, "Sep partition was overwritten"
+    assert ev2.filter("month = '2018-10'").count() == 1
+    sp = spark.read.parquet(str(TMP / "silver_pre/events_spill"))
+    assert sp.count() == 1 and sp.first().month == "2018-09" and sp.first().run == "oct"
     spark.stop()
     print("\nALL LOCAL PIPELINE TESTS PASSED")
 

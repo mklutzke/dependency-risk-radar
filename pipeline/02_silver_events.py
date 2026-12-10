@@ -14,8 +14,13 @@ unit of parallelism). Per line:
      events, dedupe on event id.
 
 Outputs
-  <out>/events/month=YYYY-MM/      silver.events (Parquet)
+  <out>/events/month=YYYY-MM/      silver.events (Parquet), only months of the input files
+  <out>/events_spill/run=<run>/    events created in another month than the file that
+                                   captured them (hour-boundary spillover). Kept apart so
+                                   a run never overwrites another run's month; Gold unions
+                                   and dedupes both.
   <out>/issue_text/month=YYYY-MM/  opened issues + PRs: title/body for Claude
+  <out>/issue_text_spill/run=<run>/  same split for issue_text
   <out>/_checks/<run>.json         layer checks + timings (also printed)
   <out>/_checks/<run>_ids_from_names/  repo ids found only by name (feed back
                                    into the targets file)
@@ -98,6 +103,18 @@ def read_targets(spark, path):
     return ids, names
 
 
+def write_or_clear(spark, df, n, path):
+    """Write df to path if it has rows; otherwise delete path (a stale spill from an
+    earlier run with the same id would otherwise linger)."""
+    if n:
+        df.write.mode("overwrite").parquet(path)
+        return
+    jp = spark._jvm.org.apache.hadoop.fs.Path(path)
+    fs = jp.getFileSystem(spark._jsc.hadoopConfiguration())
+    if fs.exists(jp):
+        fs.delete(jp, True)
+
+
 def write_text(spark, text, path):
     spark.createDataFrame([(text,)], "value string").coalesce(1).write.mode("overwrite").text(path)
 
@@ -125,6 +142,13 @@ def main():
            .withColumn("_source_file", F.input_file_name())
            .withColumn("hour", F.regexp_extract("_source_file", HOUR_RE, 1)))
     files = raw.inputFiles()
+    # sort by (date, hour as a number): as text, "2018-09-30-9" sorts after "...-23"
+    hours_read = sorted({m.group(1) for m in (re.search(HOUR_RE, f) for f in files) if m},
+                        key=lambda h: (h[:10], int(h[11:])))
+    # Months this run may (over)write. Events created in another month (e.g. 23:59:59
+    # on Dec 31, captured in the Jan 1 00h file) go to events_spill/ instead, so a
+    # run never replaces a month partition written by another run.
+    months_in = sorted({h[:7] for h in hours_read})
     obs_raw = Observation("bronze")
     raw = raw.observe(obs_raw, F.count(F.lit(1)).alias("lines_read"))
 
@@ -206,9 +230,14 @@ def main():
     # dedupe on event id (overlapping captures can repeat an event)
     ev = ev.dropDuplicates(["event_id"]).persist()
 
-    # ---- write Silver
+    # ---- write Silver. Dynamic partition overwrite replaces only the months written,
+    # so only this run's own months go to events/; the rest goes to events_spill/run=<id>.
+    in_win = F.col("month").isin(months_in)
+    n_spill = ev.filter(~in_win).count()
     events_cols = [c for c in ev.columns if c not in ("_title", "_body")]
-    ev.select(*events_cols).write.mode("overwrite").partitionBy("month").parquet(f"{args.out}/events")
+    ev.filter(in_win).select(*events_cols).write.mode("overwrite").partitionBy("month").parquet(f"{args.out}/events")
+    write_or_clear(spark, ev.filter(~in_win).select(*events_cols), n_spill,
+                   f"{args.out}/events_spill/run={args.run_id}")
     t_written = time.time()
 
     text = (ev.filter(((F.col("type") == "IssuesEvent") | (F.col("type") == "PullRequestEvent"))
@@ -218,7 +247,9 @@ def main():
                       "number", "author_login", "is_bot",
                       F.col("_title").alias("title"),
                       F.substring(F.coalesce("_body", F.lit("")), 1, TEXT_MAX).alias("body")))
-    text.write.mode("overwrite").partitionBy("month").parquet(f"{args.out}/issue_text")
+    text.filter(in_win).write.mode("overwrite").partitionBy("month").parquet(f"{args.out}/issue_text")
+    write_or_clear(spark, text.filter(~in_win), text.filter(~in_win).count(),
+                   f"{args.out}/issue_text_spill/run={args.run_id}")
 
     # ---- checks
     agg = ev.agg(F.count(F.lit(1)).alias("events"),
@@ -237,14 +268,13 @@ def main():
     types = {r["type"]: r["count"] for r in ev.groupBy("type").count().collect()}
 
     b, pr, pa = obs_raw.get, obs_pre.get, obs_parse.get
-    # sort by (date, hour as a number): as text, "2018-09-30-9" sorts after "...-23"
-    hours_read = sorted({m.group(1) for m in (re.search(HOUR_RE, f) for f in files) if m},
-                        key=lambda h: (h[:10], int(h[11:])))
     report = {
         "run_id": args.run_id,
         "prefilter": not args.no_prefilter,
         "input_files": len(files),
         "hours": [hours_read[0], hours_read[-1]] if hours_read else None,
+        "months_written": [months_in[0], months_in[-1]] if months_in else None,
+        "spill_events": n_spill,
         "targets": {"ids": len(ids), "names": len(names)},
         "bronze_lines_read": b["lines_read"],
         "prefilter_lines_kept": pr["lines_kept"],
