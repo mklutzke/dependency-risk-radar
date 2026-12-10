@@ -21,12 +21,16 @@ See `docs/Week8_Checkin_Dependency_Risk_Radar.pptx` for the diagram, layers and 
 | Path | What it is |
 |---|---|
 | `eda/01_npm_package_universe.py` | npm high-impact package list → latest manifests → GitHub repo mapping, maintainer counts. Resumable (`--budget`) |
+| `eda/03_opendigger_coverage.py` | Same hours from GH Archive and the OpenDigger mirror: volume, event-id overlap, target-repo events, payload completeness (stdlib only; run in Cloud Shell) |
 | `eda/02_charts.py` | Turns CSVs in `data/` into PNGs in `docs/img/` (skips any CSV not there yet) |
 | `sql/bigquery/01_gharchive_scale.sql` | GH Archive size and coverage per year/day (metadata, ~free) + event-type mix |
 | `sql/bigquery/02_event_stream_case.sql` | event-stream 2018 case study, incl. window-function control metrics |
 | `sql/bigquery/03_package_repo_join.sql` | npm vs deps.dev repo agreement, repo activity in GH Archive, advisories |
 | `sql/duckdb/01_gha_hour_profile.sql` | Profile raw GH Archive hours straight from data.gharchive.org |
 | `sql/duckdb/02_npm_packages_profile.sql` | Recomputes the npm numbers in SQL (must match the Python output) |
+| `sql/bigquery/04_advisories.sql` | deps.dev advisories for our packages → `data/advisories.csv` (backtest labels) |
+| `sql/duckdb/03_platinum_repo_risk.sql` | Platinum: takeover-risk score per repo × month from five Gold signals, with evidence → `data/platinum/repo_risk.parquet` |
+| `sql/duckdb/04_backtest.sql` | Did the score flag repos before their advisories? Raw and activity-matched lift, the event-stream case, ranked list |
 | `pipeline/00_npm_history.py` | npm full version history → `npm_releases.csv` (publisher per release), `target_repos.csv` |
 | `pipeline/00b_resolve_repo_ids.py` | GitHub GraphQL: stable `repo_id`, current name, archived, last push (needs `GITHUB_TOKEN` in env) |
 | `pipeline/01_land_gharchive.py` | Bronze: hourly GH Archive files → GCS as-is + manifest (bytes, sha256, lines) |
@@ -84,6 +88,14 @@ SPARK_SCRIPT=03_gold.py bash infra/05_spark_job.sh gold -- \
   --targets "gs://$BUCKET/ref/target_repos.csv" --packages "gs://$BUCKET/ref/npm_packages.csv" \
   --releases "gs://$BUCKET/ref/npm_releases.csv" --out "gs://$BUCKET/gold"
 bash infra/99_teardown.sh                  # delete the cluster, list anything still billing
+```
+
+Score and backtest (laptop, after copying Gold to `data/gold/` and saving `sql/bigquery/04` block A as `data/advisories.csv`):
+
+```bash
+mkdir -p data/platinum
+duckdb data/drr.duckdb < sql/duckdb/03_platinum_repo_risk.sql
+duckdb data/drr.duckdb < sql/duckdb/04_backtest.sql
 ```
 
 **Service accounts.** Cloud Build (`02`) and the GKE nodes (`03`–`05`) both run as the project's Compute Engine default service account, `PROJECT_NUMBER-compute@developer.gserviceaccount.com`. Since mid-2024, new projects give that account no roles, so `01b` grants only what the pipeline needs:
