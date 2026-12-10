@@ -40,12 +40,23 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parents[1] / "data"
 SOURCES = {
     "gharchive": "https://data.gharchive.org/{hour}.json.gz",
-    # Check this path first (see README): curl -sI <url for one hour>
-    "opendigger": "https://gharchive.open-digger.cn/{hour}.json.gz",
+    # gharchive.open-digger.cn redirects here (checked Dec 10, 2026)
+    "opendigger": "https://gharchive.open-digger.net/{hour}.json.gz",
 }
-BASELINE = ["2024-06-12-3", "2024-06-12-15"]          # healthy GH Archive, for scale
-SAMPLE = [f"{d}-{h}" for d in ("2026-09-15", "2026-10-15", "2026-10-29", "2026-11-15", "2026-12-07")
-          for h in (3, 15)]
+BASELINE = ["2024-06-12-15"]          # healthy GH Archive, for scale
+# one hour per date (15:00 UTC, a busy hour); OpenDigger hours are ~0.5 GB each
+SAMPLE = [f"{d}-15" for d in ("2026-09-15", "2026-10-15", "2026-10-29", "2026-11-15", "2026-12-07")]
+
+
+class CountingReader:
+    """File-like wrapper that counts compressed bytes as gzip reads them."""
+    def __init__(self, f):
+        self.f, self.n = f, 0
+
+    def read(self, size=-1):
+        b = self.f.read(size)
+        self.n += len(b)
+        return b
 KEY_TYPES = ["PushEvent", "PullRequestEvent", "MemberEvent", "ReleaseEvent", "CreateEvent",
              "IssuesEvent", "IssueCommentEvent", "WatchEvent", "ForkEvent"]
 UA = "dependency-risk-radar coverage check (student project)"
@@ -73,14 +84,15 @@ def measure(source, hour, targets):
     ids, tids, types = set(), set(), Counter()
     pay = Counter()
     t0 = time.time()
+    resp = None
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            row["status"] = getattr(resp, "status", None) or 200   # file:// (tests) has no status
-            raw = resp.read()
-        row["bytes"] = len(raw)
-        # line by line (a healthy 2024 hour is ~0.5 GB uncompressed); handles multi-member gzip
-        for line in gzip.GzipFile(fileobj=io.BytesIO(raw)):
+        resp = urllib.request.urlopen(req, timeout=300)   # follows redirects (.cn -> .net)
+        row["status"] = getattr(resp, "status", None) or 200   # file:// (tests) has no status
+        body = CountingReader(resp)
+        # stream: decompress and parse while downloading, never hold the file
+        # (an OpenDigger hour is ~0.5 GB compressed); handles multi-member gzip
+        for line in gzip.GzipFile(fileobj=body):
             if not line.strip():
                 continue
             try:
@@ -115,11 +127,18 @@ def measure(source, hour, targets):
                 row["target_events"] += 1
                 tids.add(eid)
                 row["target_control_events"] += is_control(e)
+        row["bytes"] = body.n
     except urllib.error.HTTPError as err:
         row["status"] = err.code
     except Exception as err:  # network, gzip, timeout: record and move on
         row["status"] = f"error: {type(err).__name__}: {err}"[:120]
+    finally:
+        if resp is not None:
+            resp.close()
     row["seconds"] = round(time.time() - t0, 1)
+    if True:  # progress: one line per file
+        print(f"  {source:<10} {hour:<14} {row['status']} {row['events']:>9,} events "
+              f"{row['bytes'] / 1e6:>7.0f} MB {row['seconds']:>6.0f} s", flush=True)
     row["distinct_ids"] = len(ids)
     for k in KEY_TYPES:
         row[k] = types.get(k, 0)
