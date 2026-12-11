@@ -111,6 +111,17 @@ LEFT JOIN (SELECT repo_id, count(*) AS n_packages, min(download_rank) AS best_do
 COPY (SELECT * FROM repo_risk ORDER BY repo_id, as_of_month_sk)
   TO 'data/platinum/repo_risk.parquet' (FORMAT parquet);
 
+-- Monthly signals that fired (sparse), for "ask it twice": pipeline/10 loads
+-- these into Atlas and recomputes the score in MQL from them alone.
+COPY (
+  SELECT repo_id, month_sk, month,
+         CAST(substr(month, 1, 4) AS INT) * 12 + CAST(substr(month, 6, 2) AS INT) - 1 AS month_idx,
+         s_handoff::INT AS handoff, s_new_ctrl::INT AS new_ctrl, s_top_pusher::INT AS top_pusher,
+         s_publisher::INT AS publisher, s_member::INT AS member
+  FROM sig WHERE s_handoff OR s_new_ctrl OR s_top_pusher OR s_publisher OR s_member
+  ORDER BY repo_id, month_sk
+) TO 'data/platinum/repo_month_signals.parquet' (FORMAT parquet);
+
 -- How often each signal and score fires (established repo-months only)
 SELECT count(*) AS repo_months,
        round(avg(w_handoff::INT), 4) AS handoff, round(avg(w_new_ctrl::INT), 4) AS new_ctrl,

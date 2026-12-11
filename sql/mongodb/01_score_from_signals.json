@@ -1,0 +1,28 @@
+{
+  "_comment": [
+    "Ask it twice: the Platinum risk score recomputed in MongoDB (MQL) from the monthly",
+    "signals alone, on collection drr.repo_month_signals (one doc per repo-month in which",
+    "at least one signal fired; loaded by pipeline/10). Same rule as sql/duckdb/03:",
+    "a signal counts for its own month and the next two (trailing 3 months), and the",
+    "score is 3*handoff + 2*new_ctrl + 2*top_pusher + 2*publisher + 1*member.",
+    "pipeline/10 runs this and compares every (repo, month) score with DuckDB's.",
+    "__MAX_MONTH_IDX__ is replaced with the last month of the window (2019-12)."
+  ],
+  "collection": "repo_month_signals",
+  "pipeline": [
+    {"$project": {"repo_id": 1, "month_idx": 1,
+                  "handoff": 1, "new_ctrl": 1, "top_pusher": 1, "publisher": 1, "member": 1,
+                  "k": [0, 1, 2]}},
+    {"$unwind": "$k"},
+    {"$set": {"as_of_idx": {"$add": ["$month_idx", "$k"]}}},
+    {"$match": {"$expr": {"$lte": ["$as_of_idx", "__MAX_MONTH_IDX__"]}}},
+    {"$group": {"_id": {"repo_id": "$repo_id", "as_of_idx": "$as_of_idx"},
+                "handoff": {"$max": "$handoff"}, "new_ctrl": {"$max": "$new_ctrl"},
+                "top_pusher": {"$max": "$top_pusher"}, "publisher": {"$max": "$publisher"},
+                "member": {"$max": "$member"}}},
+    {"$set": {"risk_score": {"$add": [
+      {"$multiply": [3, "$handoff"]}, {"$multiply": [2, "$new_ctrl"]},
+      {"$multiply": [2, "$top_pusher"]}, {"$multiply": [2, "$publisher"]}, "$member"]}}},
+    {"$project": {"_id": 0, "repo_id": "$_id.repo_id", "as_of_idx": "$_id.as_of_idx", "risk_score": 1}}
+  ]
+}

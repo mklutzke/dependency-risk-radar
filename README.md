@@ -39,6 +39,11 @@ See `docs/Week8_Checkin_Dependency_Risk_Radar.pptx` for the diagram, layers and 
 | `pipeline/02_silver_events.py` | Spark: Bronze → Silver events for target repos (regex prefilter, explicit schema, dedupe, layer checks). Events created outside the run's own months go to `events_spill/`, so one run never overwrites another run's month |
 | `pipeline/06_live_poll.py` | Live layer: OpenDigger hours → target-repo JSON lines (`fetch`), fed to the stream one by one (`replay`) |
 | `pipeline/07_live_stream.py` | Spark Structured Streaming over those files: write-access and new-npm-publisher alerts vs Gold's history → files / Atlas |
+| `pipeline/08_label_sample.py` | Draws the hand-label sample (200) and the Claude set (2,000) from Silver `issue_text`: 60% random, 40% keyword pool |
+| `pipeline/09_claude_labels.py` | AI step: Claude Haiku labels the set with the prompt in `skills/issue-labeling`; agreement vs hand labels (accuracy, kappa, per label, by pool) |
+| `pipeline/10_load_atlas.py` | Loads repos / signals / labels into Atlas, then **asks it twice**: the score recomputed in MQL (`sql/mongodb/01_score_from_signals.json`) vs DuckDB |
+| `skills/issue-labeling/SKILL.md` | Label definitions and the Claude prompt (agent instructions) |
+| `docs/DEMO.md` | MongoDB MCP server setup (read-only) and the demo questions |
 | `pipeline/03_gold.py` | Spark: Silver → Gold star schema: `fact_repo_month` (dense repo × month), `dim_repo` (SCD2), `dim_actor`, `dim_month` (coverage from the landing manifest), `dim_package`, `fact_package_release`, with reconcile checks |
 | `tests/` | Synthetic GH Archive hours + local tests of 01, 02 (`test_pipeline_local.py`) and 03 (`test_gold_local.py`) with known answers |
 | `infra/` | `00` quota check · `01` bucket + budget alert · `01b` service account roles · `02` Spark image (Cloud Build) · `03` GKE cluster · `04` landing Job · `05` Spark job · `99` teardown |
