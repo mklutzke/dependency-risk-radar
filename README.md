@@ -37,6 +37,8 @@ See `docs/Week8_Checkin_Dependency_Risk_Radar.pptx` for the diagram, layers and 
 | `pipeline/00b_resolve_repo_ids.py` | GitHub GraphQL: stable `repo_id`, current name, archived, last push (needs `GITHUB_TOKEN` in env) |
 | `pipeline/01_land_gharchive.py` | Bronze: hourly GH Archive files → GCS as-is + manifest (bytes, sha256, lines) |
 | `pipeline/02_silver_events.py` | Spark: Bronze → Silver events for target repos (regex prefilter, explicit schema, dedupe, layer checks). Events created outside the run's own months go to `events_spill/`, so one run never overwrites another run's month |
+| `pipeline/06_live_poll.py` | Live layer: OpenDigger hours → target-repo JSON lines (`fetch`), fed to the stream one by one (`replay`) |
+| `pipeline/07_live_stream.py` | Spark Structured Streaming over those files: write-access and new-npm-publisher alerts vs Gold's history → files / Atlas |
 | `pipeline/03_gold.py` | Spark: Silver → Gold star schema: `fact_repo_month` (dense repo × month), `dim_repo` (SCD2), `dim_actor`, `dim_month` (coverage from the landing manifest), `dim_package`, `fact_package_release`, with reconcile checks |
 | `tests/` | Synthetic GH Archive hours + local tests of 01, 02 (`test_pipeline_local.py`) and 03 (`test_gold_local.py`) with known answers |
 | `infra/` | `00` quota check · `01` bucket + budget alert · `01b` service account roles · `02` Spark image (Cloud Build) · `03` GKE cluster · `04` landing Job · `05` Spark job · `99` teardown |
@@ -98,6 +100,18 @@ Score and backtest (laptop, after copying Gold to `data/gold/` and saving `sql/b
 mkdir -p data/platinum
 duckdb data/drr.duckdb < sql/duckdb/03_platinum_repo_risk.sql
 duckdb data/drr.duckdb < sql/duckdb/04_backtest.sql
+```
+
+Live layer (Cloud Shell, local-mode Spark; nothing runs 24/7):
+
+```bash
+pip install --user pyspark==3.5.3            # once; Cloud Shell has Java
+mkdir -p data/gold && for T in dim_package fact_package_release fact_repo_month; do
+  gcloud storage cp -r "gs://$BUCKET/gold/$T" data/gold/; done
+gcloud storage cp "gs://$BUCKET/ref/target_repos.csv" data/
+python3 pipeline/06_live_poll.py fetch --last 24          # last 24 OpenDigger hours -> live/staged (~25 min)
+python3 pipeline/07_live_stream.py --idle-stop 120        # terminal 1: Structured Streaming, alerts -> live/alerts
+python3 pipeline/06_live_poll.py replay --pace 8          # terminal 2: feed the hours one by one
 ```
 
 **Service accounts.** Cloud Build (`02`) and the GKE nodes (`03`–`05`) both run as the project's Compute Engine default service account, `PROJECT_NUMBER-compute@developer.gserviceaccount.com`. Since mid-2024, new projects give that account no roles, so `01b` grants only what the pipeline needs:

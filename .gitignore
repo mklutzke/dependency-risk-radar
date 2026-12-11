@@ -1,5 +1,6 @@
 # data and outputs (document sources in README instead)
 data/
+live/
 *.parquet
 *.json.gz
 
