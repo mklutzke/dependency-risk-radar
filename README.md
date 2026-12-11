@@ -44,7 +44,7 @@ Details, sensitivity analysis and caveats are in **[`docs/SCORING.md`](docs/SCOR
 5. **Live data: GH Archive collapsed in 2026, OpenDigger didn't.** For the same hours, GH Archive has ~2% of its 2024 volume and no pushes; OpenDigger has 99.4% of all events seen in either archive (2.2× GH Archive's 2024 rate). GitHub now strips merge details from event payloads, so merges are invisible in any archive.
 6. **Live layer, last 24 hours:** 94k events and 77 npm releases checked. Its first run flagged 3 "new publishers" that were all projects moving to CI (npm trusted publishing), a false-positive class 2015–2019 couldn't show. These are now recognised as info-level.
 7. **Ask it twice:** the score recomputed in MongoDB from the monthly signals alone matches DuckDB on all **29,016** scored repo-months (0 mismatches).
-8. **AI step:** *(fill in from `pipeline/09 check`: accuracy, kappa, per label, by pool)*.
+8. **AI step: Claude Haiku vs 200 hand labels: 96% agreement, κ = 0.64 (substantial).** Read kappa, not accuracy: 190 of 200 hand labels are `other`, so always guessing `other` scores 95%. Claude found 6 of 8 security reports (precision 0.86). Its main error is over-calling `maintenance_concern` on release requests (4 of 8 disagreements). The rare labels have 1 hand example each, too few to judge. Hand labels were not revised after seeing Claude's answers. Across all 2,000 texts: 71 security reports, 36 maintenance concerns, 20 maintainer changes (`data/labels/agreement.json`, `disagreements.csv`).
 
 ## How to run
 

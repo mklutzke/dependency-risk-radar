@@ -70,7 +70,8 @@ def call(api, key, model, system, items, retries=4):
     user = (f"{body}\n\nReturn only JSON, no prose: "
             '{"labels": [{"id": "<item id>", "label": "<one of ' + "|".join(LABELS) + '>"}]} '
             "with one entry per item, in any order.")
-    payload = json.dumps({"model": model, "max_tokens": 40 * len(items) + 100, "temperature": 0,
+    # no `temperature`: the API rejects it for this model ("deprecated"); the task is a fixed label set anyway
+    payload = json.dumps({"model": model, "max_tokens": 40 * len(items) + 100,
                           "system": system, "messages": [{"role": "user", "content": user}]}).encode()
     for attempt in range(retries):
         req = urllib.request.Request(f"{api}/v1/messages", data=payload, method="POST", headers={
@@ -161,7 +162,7 @@ def metrics(pairs):
 
 def cmd_check(args):
     lab = Path(args.dir)
-    hand = [r for r in read_csv(lab / "sample.csv") if (r.get("label") or "").strip()]
+    hand = [r for r in read_csv(lab / args.hand) if (r.get("label") or "").strip()]   # blank label = excluded
     bad = [r for r in hand if r["label"].strip() not in LABELS]
     if bad:
         raise SystemExit(f"{len(bad)} hand labels aren't one of {LABELS}, e.g. sample_id "
@@ -187,7 +188,11 @@ def cmd_check(args):
             if h != c:
                 w.writerow([r["sample_id"], r["pool"], r["url"], r["title"], h, c, r.get("notes", "")])
     o = rep["overall"]
+    base = max(Counter(h for h, _ in pairs).values()) / len(pairs)
+    rep["majority_class_accuracy"] = round(base, 3)
+    (lab / "agreement.json").write_text(json.dumps(rep, indent=2))
     print(f"hand-labeled rows compared: {o['n']}  accuracy {o['accuracy']}  kappa {o['kappa']}  (target >= 0.9)")
+    print(f"  always guessing the most common hand label would score {base:.3f}: read kappa and recall, not accuracy")
     for p, m in rep["by_pool"].items():
         if m:
             print(f"  {p:<8} n={m['n']:<4} accuracy {m['accuracy']}  kappa {m['kappa']}")
@@ -205,6 +210,7 @@ def main():
     ap.add_argument("--model", default=MODEL)
     ap.add_argument("--api", default=API, help="API base URL (a local stub in tests)")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--hand", default="sample.csv", help="hand-labeled file in --dir (check)")
     args = ap.parse_args()
     {"label": cmd_label, "check": cmd_check}[args.cmd](args)
 
