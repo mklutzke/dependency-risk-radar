@@ -261,7 +261,7 @@ replace(L, "event id unique; every repo.id maps to a tracked repo; bot share in 
 replace(L, "join npm maintainers + publishers, deps.dev links + advisories; Claude labels issue/PR text",
         "npm publisher history (3.46 M releases); Claude labels issue/PR text")
 replace(L, "label agreement vs 200 hand labels (target ≥ 90%); package join rate reported",
-        "✓ 96% agreement on 200 hand labels (κ 0.64, slide 11); package→repo join 95%")
+        "✓ 96% agreement on 200 hand labels (κ 0.64, slide 15); package→repo join 95%")
 replace(L, "star schema: repo × month facts on surrogate keys", "star schema; dense repo × month; coverage from the manifest")
 replace(L, "monthly totals reconcile to Silver; 10 repos spot-checked on GitHub",
         "✓ monthly totals = Silver in 60/60 months; no landed hour missing")
@@ -283,11 +283,16 @@ set_title(why_spark, "Appendix · Why Spark (week 8 plan)")
 set_title(grain, "Appendix · Data model: grain, keys, answers")
 replace(grain, "MAL reports first, then GHSA", "GHSA (no MAL reports before 2023)")
 replace(grain, "(MAL first, GHSA second)", "(GHSA; MAL reports only from 2023)", required=False)
-for s, t in ((eda1, "Appendix · EDA 1 · GitHub events and their traps"),
-             (eda2, "Appendix · EDA 2 · Is GH Archive complete enough?"),
-             (eda3, "Appendix · EDA 3 · The npm packages we track"),
-             (eda4, "Appendix · EDA 4 · How the sources join")):
+for s, t in ((eda1, "EDA · GitHub events and their traps"),
+             (eda2, "EDA · Is GH Archive complete enough?"),
+             (eda3, "EDA · The npm packages we track"),
+             (eda4, "Appendix · EDA · How the sources join")):
     set_title(s, t)
+replace(eda1, "backtest on 2015–2024; flag months", "backtest on 2015–2019; coverage per month")
+replace(eda2, "Backtest only on 2015–2024, before the May 2025 step change",
+        "Backtest on 2015–2019: before the 2025 drops, and what the trial cluster could process")
+replace(eda2, "Day-level coverage flag (data/gha_day_flags.csv) feeds dim_month, so a quiet repo isn't mistaken for a quiet archive",
+        "Coverage feeds dim_month, so a quiet repo isn't mistaken for a quiet archive (final version: from the landing manifest)")
 
 # ------------------------------------------------------------------ new slides
 # 4 · what ran
@@ -665,11 +670,51 @@ text(s, 0.7, 5.42, 11.9, 0.78, [
     size=13, space_after=4)
 takeaway(s, "Detect the handoff early, show the evidence, and let a person decide.")
 
+# queries · after the data model
+s = new_slide("Hard queries, with results and checks",
+              "Four of the queries that do the work, each with its result and how it was checked. 1: Spark, the "
+              "'new controller' window over five years of history, the one the week 8 feedback asked for: the first "
+              "control event per repo and account, then counted per month. 2: DuckDB window functions for the score: "
+              "lag, arg_max over the previous 12 months, bool_or over the trailing 3. 3: the backtest joins all three "
+              "sources: deps.dev advisories, npm packages and the GitHub-based score, using only data from before "
+              "disclosure. 4: MQL recomputes the score in Atlas from the monthly signals alone. Performance: the Spark "
+              "regex prefilter (1.3x, same output), one BigQuery snapshot partition, sparse signal docs for MQL.")
+qs_rows = [
+    ("Spark · new controller over full history (pipeline/03)",
+     'first = ctl.groupBy("repo_id", "control_actor_id")\n'
+     '           .agg(F.min("month_idx").alias("first_idx"))\n'
+     'newc  = first.groupBy("repo_id", "first_idx").count()',
+     "18,118 repo-months with a new controller; Gold totals = Silver in 60/60 months · 10 min on 5 nodes"),
+    ("DuckDB · score with window functions (sql/duckdb/03)",
+     "lag(months_since_last_control) OVER w           AS prev_gap,\n"
+     "arg_max(top_pusher_login, top_pusher_pushes) OVER\n"
+     "  (w ROWS BETWEEN 12 PRECEDING AND 1 PRECEDING) AS prior_top",
+     "338 k repo-months scored in ~6 s; 17 sensitivity variants (eda/04)"),
+    ("DuckDB · backtest across 3 sources (sql/duckdb/04)",
+     "FROM adv a JOIN pkg p USING (package)          -- deps.dev x npm\n"
+     "JOIN lead6 l USING (repo_id, anchor_sk)        -- x GitHub score\n"
+     "WHERE l.eligible  -- only months before disclosure",
+     "192 incidents; raw lift 1.7×, activity-matched ≈ 1; 27 bulk-import dates excluded"),
+    ("MQL · ask it twice in Atlas (sql/mongodb/01)",
+     '{$unwind: "$k"}  // each signal counts for 3 months\n'
+     '{$group: {_id: {repo_id, as_of_idx}, handoff: {$max: "$handoff"}, ...}}\n'
+     '{$set: {risk_score: {$add: [{$multiply: [3, "$handoff"]}, ...]}}}',
+     "29,016 = 29,016 scored repo-months vs DuckDB, 0 mismatches"),
+]
+y = 1.3
+for head, code, res in qs_rows:
+    card(s, 0.5, y, 12.33, 1.2)
+    text(s, 0.7, y + 0.08, 7.7, 0.28, head, size=13, bold=True, color=T.ACCENT_1)
+    text(s, 0.7, y + 0.4, 7.7, 0.75, code.split("\n"), size=10, font="Courier New", space_after=0)
+    text(s, 8.65, y + 0.08, 3.98, 1.05, res, size=12, anchor=MSO_ANCHOR.MIDDLE, space_after=0)
+    y += 1.27
+takeaway(s, "Every key number is checked against its source or a second engine; the prefilter is the performance win.")
+
 # ------------------------------------------------------------------ order, drop, save
 NEW = list(p.slides)[len(OLD):]
-what_ran, score, robust, backtest, checks, live_data, live_layer, demo, concl = NEW
-order = [title, problem, arch, what_ran, layers, model, case, score, robust, backtest, checks, live_data,
-         live_layer, demo, concl, why_spark, grain, eda1, eda2, eda3, eda4, app_year, app_types]
+what_ran, score, robust, backtest, checks, live_data, live_layer, demo, concl, queries = NEW
+order = [title, problem, eda3, eda1, eda2, arch, what_ran, layers, model, queries, case, score, robust, backtest,
+         checks, live_data, live_layer, demo, concl, why_spark, grain, eda4, app_year, app_types]
 sldIdLst = p.slides._sldIdLst
 ids = {s.slide_id: el for el, s in zip(list(sldIdLst), list(p.slides))}
 order_ids = [s.slide_id for s in order]          # before the list is emptied
