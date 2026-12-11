@@ -134,3 +134,4 @@ python eda/04_score_sensitivity.py                               # section 5 -> 
 ## Change log
 
 - **v1, Dec 9, 2026:** first version. Five signals, weights 3/2/2/2/1, trailing 3 months, established after 12 months. Run once on Gold; not tuned.
+- **Live layer, Dec 11, 2026** (`pipeline/07`; the batch score is unchanged): the first 24-hour replay raised 3 "new npm publisher" alerts, and all 3 were `GitHub Actions`. That's npm **trusted publishing**: a project starting to publish from CI instead of a person's account. Switching to it is an improvement, not a handoff, and it couldn't occur in 2015–2019. A first-time CI publisher is now an info-level `publisher_to_ci` alert. Write-access alerts where the actor is the new member (GitHub's record of an *accepted* invitation) now say "accepted".

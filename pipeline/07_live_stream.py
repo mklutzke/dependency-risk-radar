@@ -12,7 +12,11 @@ docs/SCORING.md section 7):
                       version was published by someone who never published
                       that package before (vs. Gold's full npm history, to
                       Dec 2026) - the event-stream 3.3.5 pattern      [high]
+  publisher_to_ci     the new publisher is CI (npm trusted publishing, e.g.
+                      "GitHub Actions"): a move to CI, not a handoff   [info]
   release             the same check, publisher already known          [info]
+  (accepted invitations are recorded with the invitee as the actor; those
+  write_access alerts say "accepted")
 
 Each alert carries context from Gold: the repo's best download rank, and how
 long it had gone without control events at the end of the 2015-2019 history.
@@ -57,6 +61,15 @@ SCHEMA, JSON_OPTS, BOT_RE = _silver.SCHEMA, _silver.JSON_OPTS, _silver.BOT_RE
 NPM = "https://registry.npmjs.org"
 UA = "dependency-risk-radar live layer (student project)"
 VERSION_RX = re.compile(r"^\d+\.\d+(\.\d+)?([-+].*)?$")
+# npm "trusted publishing": versions published from CI (OIDC), not from a person's
+# account. Switching to it is a security improvement, not a handoff, but the first
+# CI-published version looks like a new publisher (seen in the first live replay).
+CI_PUBLISHER_RX = re.compile(r"^(github actions|github-actions(\[bot\])?|gitlab( ci)?|.*\[bot\])$", re.I)
+
+
+def is_ci_publisher(user):
+    name, email = (user.get("name") or ""), (user.get("email") or "")
+    return bool(CI_PUBLISHER_RX.match(name.strip())) or "oidc" in email.lower()
 
 
 # ---------------------------------------------------------------- static context from Gold
@@ -160,10 +173,12 @@ class Processor:
         for r in cand:
             e = r.asDict()
             if e["type"] == "MemberEvent":
-                alerts.append(self._alert(
-                    "write_access", "medium", e,
-                    f"{e['actor_login']} gave {e['member_login']} write access to {e['repo_name']}",
-                    {"member": e["member_login"]}, batch_id))
+                # GitHub records an accepted invitation with the invitee as the actor
+                self_accepted = (e["actor_login"] or "").lower() == (e["member_login"] or "").lower()
+                summary = (f"{e['member_login']} accepted write access to {e['repo_name']}" if self_accepted
+                           else f"{e['actor_login']} gave {e['member_login']} write access to {e['repo_name']}")
+                alerts.append(self._alert("write_access", "medium", e, summary,
+                                          {"member": e["member_login"], "self_accepted": self_accepted}, batch_id))
                 continue
             tag = e["release_tag"] if e["type"] == "ReleaseEvent" else e["ref"]
             for pkg, ver in tag_candidates(tag, self.c["pkgs"].get(e["repo_id"], [])):
@@ -178,15 +193,22 @@ class Processor:
                 if not doc:
                     npm_missing += 1
                     continue
-                pub = ((doc.get("_npmUser") or {}).get("name") or "").lower()
+                npm_user = doc.get("_npmUser") or {}
+                pub = (npm_user.get("name") or "").lower()
                 maint = [m.get("name") for m in doc.get("maintainers") or [] if m.get("name")]
                 known = pub in self.c["known"].get(pkg, set()) or \
                     self.pub_seen.get((pkg, pub), batch_id) < batch_id
                 self.pub_seen.setdefault((pkg, pub), batch_id)
                 det = {"package": pkg, "version": ver, "tag": tag, "publisher": pub,
                        "known_publishers": len(self.c["known"].get(pkg, set())),
-                       "maintainers": len(maint), "maintainers_before": self.c["last_maint"].get(pkg)}
-                if known:
+                       "maintainers": len(maint), "maintainers_before": self.c["last_maint"].get(pkg),
+                       "ci_publisher": is_ci_publisher(npm_user)}
+                if not known and det["ci_publisher"]:
+                    alerts.append(self._alert(
+                        "publisher_to_ci", "info", e,
+                        f"{pkg}@{ver} published from CI ({npm_user.get('name')}, trusted publishing) for the "
+                        f"first time; before: {det['known_publishers']} known publisher(s)", det, batch_id))
+                elif known:
                     alerts.append(self._alert("release", "info", e,
                                               f"{pkg}@{ver} published by {pub} (known publisher)", det, batch_id))
                 else:
@@ -198,13 +220,13 @@ class Processor:
                  "types": dict(sorted(types.items(), key=lambda kv: -kv[1])),
                  "candidates": len(cand), "npm_checked": npm_checked, "npm_not_published": npm_missing,
                  "alerts": {k: sum(a["kind"] == k for a in alerts)
-                            for k in ("new_npm_publisher", "write_access", "release")},
+                            for k in ("new_npm_publisher", "write_access", "publisher_to_ci", "release")},
                  "seconds": round(time.time() - t0, 2),
                  "processed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         with open(self.out / "alerts" / f"batch-{batch_id:05d}.jsonl", "w", encoding="utf-8") as fh:
             for a in alerts:
                 fh.write(json.dumps(a, default=str) + "\n")
-        (self.out / "batches" / f"batch-{batch_id:05d}.json").write_text(json.dumps(stats, default=str))
+        (self.out / "batches" / f"batch-{batch_id:05d}.json").write_text(json.dumps(stats, default=str) + "\n")
         if self.mongo is not None:
             db = self.mongo["drr"]
             for a in alerts:

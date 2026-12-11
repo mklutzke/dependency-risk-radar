@@ -80,15 +80,23 @@ def main():
            "2026-12-10T02:04:00Z"),
         ev("CreateEvent", "alice", MONO, {"ref": "docs-site", "ref_type": "tag"}, "2026-12-10T02:05:00Z"),
         ev("PushEvent", "alice", MONO, {"ref": "refs/heads/main"}, "2026-12-10T02:06:00Z"),
+        # first version published from CI (npm trusted publishing): a move to CI, not a handoff
+        ev("CreateEvent", "alice", MONO, {"ref": "ci-pkg@1.0.0", "ref_type": "tag"}, "2026-12-10T02:07:00Z"),
+        # an accepted invitation: GitHub records the invitee as the actor
+        ev("MemberEvent", "carol", MONO, {"action": "added", "member": {"id": 9, "login": "carol"}},
+           "2026-12-10T02:08:00Z"),
     ] + [ev("WatchEvent", "alice", OTHER, {"action": "started"}, "2026-12-10T02:20:00Z") for _ in range(30)]
     for h, lines in (("2026-12-10-1", h1), ("2026-12-10-2", h2)):
         half = len(lines) // 2   # multi-member gzip, like the real archives
         (src / f"{h}.json.gz").write_bytes(gzip.compress(("\n".join(lines[:half]) + "\n").encode())
                                           + gzip.compress(("\n".join(lines[half:]) + "\n").encode()))
     for pkg, ver, pub, maint in (("event-stream", "3.3.6", "right9ctrl", 2), ("event-stream", "3.3.7", "right9ctrl", 2),
-                                 ("b-pkg", "2.0.0", "alice", 1)):
+                                 ("b-pkg", "2.0.0", "alice", 1), ("ci-pkg", "1.0.0", "GitHub Actions", 1)):
         (npm / pkg).mkdir(parents=True, exist_ok=True)
-        (npm / pkg / ver).write_text(json.dumps({"name": pkg, "version": ver, "_npmUser": {"name": pub},
+        user = {"name": pub}
+        if pub == "GitHub Actions":
+            user["email"] = "npm-oidc-no-reply@github.com"
+        (npm / pkg / ver).write_text(json.dumps({"name": pkg, "version": ver, "_npmUser": user,
                                                  "maintainers": [{"name": f"m{i}"} for i in range(maint)]}))
     (TMP / "targets.csv").write_text("repo_id,repo_name\n1001,dominictarr/event-stream\n2002,some-org/mono\n")
 
@@ -96,12 +104,14 @@ def main():
     from pyspark.sql import SparkSession
     spark = SparkSession.builder.master("local[1]").config("spark.sql.session.timeZone", "UTC").getOrCreate()
     g = TMP / "gold"
-    spark.createDataFrame([(1001, "event-stream", 3703), (2002, "@scope/a", 50), (2002, "b-pkg", 60)],
+    spark.createDataFrame([(1001, "event-stream", 3703), (2002, "@scope/a", 50), (2002, "b-pkg", 60),
+                           (2002, "ci-pkg", 70)],
                           "repo_id long, package string, download_rank int").write.parquet(str(g / "dim_package"))
     spark.sql("""SELECT * FROM VALUES
         ('event-stream', 'dominictarr', 1, TIMESTAMP '2016-07-17 07:24:09'),
         ('b-pkg', 'alice', 1, TIMESTAMP '2020-01-01 00:00:00'),
-        ('@scope/a', 'bob', 1, TIMESTAMP '2020-01-01 00:00:00')
+        ('@scope/a', 'bob', 1, TIMESTAMP '2020-01-01 00:00:00'),
+        ('ci-pkg', 'bob', 1, TIMESTAMP '2020-01-01 00:00:00')
         AS t(package, publisher, n_maintainers, published_at)""").write.parquet(str(g / "fact_package_release"))
     spark.sql("""SELECT * FROM VALUES (1001, '2019-11', 201911, 13, 2), (1001, '2019-12', 201912, 14, 3),
         (2002, '2019-12', 201912, 0, 0) AS t(repo_id, month, month_sk, months_since_last_control, months_since_last_event)
@@ -129,7 +139,7 @@ def main():
     assert (s1["hour"], s2["hour"]) == ("2026-12-10-1", "2026-12-10-2"), log
     assert s1["lines"] == len(h1) and s1["kept"] == 5, s1          # 4 ES + 1 reformatted MONO; nested 1001 PR dropped
     assert s1["kept_via_parse"] == 1 and s1["regex_no_match"] >= 1, s1
-    assert s2["kept"] == 6, s2
+    assert s2["kept"] == 8, s2
     rerun = run(PY, ROOT / "pipeline/06_live_poll.py", "fetch", "--hours", "2026-12-10-1", "--source", tpl,
                 "--targets", TMP / "targets.csv", "--out", live).stdout
     assert "already staged" in rerun
@@ -144,7 +154,7 @@ def main():
     batches = sorted((live / "batches").glob("batch-*.json"))
     assert len(batches) == 2, batches                               # one hour per micro-batch
     b0, b1 = (json.loads(p.read_text()) for p in batches)
-    assert b0["events"] == 5 and b1["events"] == 6, (b0, b1)
+    assert b0["events"] == 5 and b1["events"] == 8, (b0, b1)
     al = [json.loads(l) for p in sorted((live / "alerts").glob("*.jsonl")) for l in p.read_text().splitlines()]
     kinds = [(a["batch_id"], a["kind"], a["details"].get("package"), a["details"].get("version")) for a in al]
     print(json.dumps(kinds, indent=1))
@@ -157,8 +167,13 @@ def main():
     assert (1, "release", "event-stream", "3.3.7") in kinds          # right9ctrl known since batch 0
     assert sum(k[3] == "3.3.6" for k in kinds) == 1                  # not re-alerted in batch 1
     assert b1["npm_not_published"] == 1                              # v9.9.9
-    assert len(al) == 4, kinds                                       # nothing for the bot or docs-site
-    assert sum(a["kind"] == "write_access" for a in al) == 1
+    ci = [a for a in al if a["kind"] == "publisher_to_ci"]
+    assert len(ci) == 1 and ci[0]["severity"] == "info" and ci[0]["details"]["package"] == "ci-pkg", ci
+    wa = sorted((a for a in al if a["kind"] == "write_access"), key=lambda a: a["batch_id"])
+    assert [a["details"]["self_accepted"] for a in wa] == [False, True], wa
+    assert wa[1]["summary"] == "carol accepted write access to some-org/mono", wa[1]["summary"]
+    assert len(al) == 6, kinds                                       # nothing for the bot or docs-site
+    assert sum(a["severity"] == "high" for a in al) == 1             # only the real handoff
 
     # exactly-once: same checkpoint, nothing new to do
     run(*args)
